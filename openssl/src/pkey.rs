@@ -155,6 +155,74 @@ impl KeyType {
     }
 }
 
+/// An ML-DSA parameter set (FIPS 204, RFC 9881).
+///
+/// Pure ML-DSA only: the context string is empty, and certificate algorithm
+/// identifiers omit parameters. HashML-DSA and pre-hash are not represented.
+#[cfg(any(ossl350, boringssl, awslc))]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum MlDsaParam {
+    /// ML-DSA-44.
+    MlDsa44,
+    /// ML-DSA-65.
+    MlDsa65,
+    /// ML-DSA-87.
+    MlDsa87,
+}
+
+#[cfg(any(ossl350, boringssl, awslc))]
+impl MlDsaParam {
+    /// Seed length in bytes. Every parameter set uses a 32-byte seed.
+    pub const SEED_LEN: usize = 32;
+
+    /// Raw public key length in bytes.
+    pub const fn public_key_len(self) -> usize {
+        match self {
+            Self::MlDsa44 => 1312,
+            Self::MlDsa65 => 1952,
+            Self::MlDsa87 => 2592,
+        }
+    }
+
+    /// Pure ML-DSA signature length in bytes.
+    pub const fn signature_len(self) -> usize {
+        match self {
+            Self::MlDsa44 => 2420,
+            Self::MlDsa65 => 3309,
+            Self::MlDsa87 => 4627,
+        }
+    }
+
+    #[cfg(ossl350)]
+    fn key_type(self) -> KeyType {
+        match self {
+            Self::MlDsa44 => KeyType::ML_DSA_44,
+            Self::MlDsa65 => KeyType::ML_DSA_65,
+            Self::MlDsa87 => KeyType::ML_DSA_87,
+        }
+    }
+
+    #[cfg(awslc)]
+    fn nid(self) -> c_int {
+        match self {
+            Self::MlDsa44 => ffi::NID_MLDSA44,
+            Self::MlDsa65 => ffi::NID_MLDSA65,
+            Self::MlDsa87 => ffi::NID_MLDSA87,
+        }
+    }
+
+    #[cfg(boringssl)]
+    fn alg(self) -> *const ffi::EVP_PKEY_ALG {
+        unsafe {
+            match self {
+                Self::MlDsa44 => ffi::EVP_pkey_ml_dsa_44(),
+                Self::MlDsa65 => ffi::EVP_pkey_ml_dsa_65(),
+                Self::MlDsa87 => ffi::EVP_pkey_ml_dsa_87(),
+            }
+        }
+    }
+}
+
 /// A trait indicating that a key has parameters.
 pub unsafe trait HasParams {}
 
@@ -241,6 +309,51 @@ impl<T> PKeyRef<T> {
     #[corresponds(EVP_PKEY_id)]
     pub fn id(&self) -> Id {
         unsafe { Id::from_raw(ffi::EVP_PKEY_id(self.as_ptr())) }
+    }
+
+    /// Returns the ML-DSA parameter set, or `None` when this key is not ML-DSA.
+    ///
+    /// OpenSSL 3 provider keys report `EVP_PKEY_id` as `-1`, so the name is
+    /// checked with [`PKeyRef::is_a`]. AWS-LC reports `EVP_PKEY_PQDSA` for every
+    /// parameter set and the NID comes from `EVP_PKEY_pqdsa_get_type`. BoringSSL
+    /// reports `EVP_PKEY_ML_DSA_44`, `EVP_PKEY_ML_DSA_65`, or `EVP_PKEY_ML_DSA_87`.
+    #[cfg(any(ossl350, boringssl, awslc))]
+    pub fn ml_dsa_param(&self) -> Option<MlDsaParam> {
+        #[cfg(ossl350)]
+        {
+            if self.is_a(KeyType::ML_DSA_44) {
+                Some(MlDsaParam::MlDsa44)
+            } else if self.is_a(KeyType::ML_DSA_65) {
+                Some(MlDsaParam::MlDsa65)
+            } else if self.is_a(KeyType::ML_DSA_87) {
+                Some(MlDsaParam::MlDsa87)
+            } else {
+                None
+            }
+        }
+        #[cfg(awslc)]
+        {
+            unsafe {
+                if ffi::EVP_PKEY_id(self.as_ptr()) != ffi::EVP_PKEY_PQDSA {
+                    return None;
+                }
+                match ffi::EVP_PKEY_pqdsa_get_type(self.as_ptr()) {
+                    ffi::NID_MLDSA44 => Some(MlDsaParam::MlDsa44),
+                    ffi::NID_MLDSA65 => Some(MlDsaParam::MlDsa65),
+                    ffi::NID_MLDSA87 => Some(MlDsaParam::MlDsa87),
+                    _ => None,
+                }
+            }
+        }
+        #[cfg(boringssl)]
+        {
+            match unsafe { ffi::EVP_PKEY_id(self.as_ptr()) } {
+                ffi::EVP_PKEY_ML_DSA_44 => Some(MlDsaParam::MlDsa44),
+                ffi::EVP_PKEY_ML_DSA_65 => Some(MlDsaParam::MlDsa65),
+                ffi::EVP_PKEY_ML_DSA_87 => Some(MlDsaParam::MlDsa87),
+                _ => None,
+            }
+        }
     }
 
     /// Returns `true` if this key is an instance of the algorithm named
@@ -731,6 +844,47 @@ impl PKey<Private> {
         PKey::generate_eddsa(Id::ED448)
     }
 
+    /// Builds an ML-DSA private key from a 32-byte seed.
+    ///
+    /// The seed is expanded into a key pair. OpenSSL 3.5 and newer import it
+    /// through [`PKey::private_key_from_seed`]. AWS-LC uses
+    /// `EVP_PKEY_pqdsa_new_raw_private_key`. BoringSSL uses
+    /// `EVP_PKEY_from_private_seed`.
+    #[cfg(any(ossl350, boringssl, awslc))]
+    pub fn ml_dsa_from_seed(param: MlDsaParam, seed: &[u8]) -> Result<PKey<Private>, ErrorStack> {
+        if seed.len() != MlDsaParam::SEED_LEN {
+            return Err(ErrorStack::internal_error("ML-DSA seed must be 32 bytes"));
+        }
+        #[cfg(ossl350)]
+        {
+            PKey::private_key_from_seed(None, param.key_type(), None, seed)
+        }
+        #[cfg(awslc)]
+        {
+            unsafe {
+                ffi::init();
+                cvt_p(ffi::EVP_PKEY_pqdsa_new_raw_private_key(
+                    param.nid(),
+                    seed.as_ptr(),
+                    seed.len(),
+                ))
+                .map(|ptr| PKey::from_ptr(ptr))
+            }
+        }
+        #[cfg(boringssl)]
+        {
+            unsafe {
+                ffi::init();
+                cvt_p(ffi::EVP_PKEY_from_private_seed(
+                    param.alg(),
+                    seed.as_ptr(),
+                    seed.len(),
+                ))
+                .map(|ptr| PKey::from_ptr(ptr))
+            }
+        }
+    }
+
     /// Generates a new EC key using the provided curve.
     ///
     /// Requires OpenSSL 3.0.0 or newer.
@@ -1011,6 +1165,52 @@ impl PKey<Public> {
                 bytes.len(),
             ))
             .map(|p| PKey::from_ptr(p))
+        }
+    }
+
+    /// Imports a raw ML-DSA public key.
+    ///
+    /// `pk` must be exactly [`MlDsaParam::public_key_len`] bytes. OpenSSL 3.5
+    /// and newer use [`PKey::public_key_from_raw_bytes_ex`]. AWS-LC uses
+    /// `EVP_PKEY_pqdsa_new_raw_public_key`. BoringSSL uses
+    /// `EVP_PKEY_from_raw_public_key`.
+    #[cfg(any(ossl350, boringssl, awslc))]
+    pub fn ml_dsa_from_public_bytes(
+        param: MlDsaParam,
+        pk: &[u8],
+    ) -> Result<PKey<Public>, ErrorStack> {
+        if pk.len() != param.public_key_len() {
+            return Err(ErrorStack::internal_error(
+                "ML-DSA public key has the wrong length",
+            ));
+        }
+        #[cfg(ossl350)]
+        {
+            PKey::public_key_from_raw_bytes_ex(None, param.key_type(), None, pk)
+        }
+        #[cfg(awslc)]
+        {
+            unsafe {
+                ffi::init();
+                cvt_p(ffi::EVP_PKEY_pqdsa_new_raw_public_key(
+                    param.nid(),
+                    pk.as_ptr(),
+                    pk.len(),
+                ))
+                .map(|ptr| PKey::from_ptr(ptr))
+            }
+        }
+        #[cfg(boringssl)]
+        {
+            unsafe {
+                ffi::init();
+                cvt_p(ffi::EVP_PKEY_from_raw_public_key(
+                    param.alg(),
+                    pk.as_ptr(),
+                    pk.len(),
+                ))
+                .map(|ptr| PKey::from_ptr(ptr))
+            }
         }
     }
 }
@@ -1463,6 +1663,41 @@ mod tests {
 
         // Wrong seed length is rejected by the provider.
         assert!(PKey::private_key_from_seed(None, KeyType::ML_DSA_65, None, &[]).is_err());
+    }
+
+    #[cfg(any(ossl350, boringssl, awslc))]
+    #[test]
+    fn test_ml_dsa_from_seed() {
+        use crate::sign::{Signer, Verifier};
+
+        // ML-DSA-65 KAT vector 0 xi, same vector as test_private_key_from_seed_mldsa.
+        let xi = hex::decode("f696484048ec21f96cf50a56d0759c448f3779752f0383d37449690694cf7a68")
+            .unwrap();
+        let expected_pk = "e50d03fff3b3a70961abbb92a390008dec1283f603f50cdbaaa3d00bd659bc767c3f24ec864ceb07b865aa148647698df8e63f244c4de08affc0210f1560f64822961972463e403bbe97ce7a539fc013527558ad824202a90b1e9a045d89a51c3a31d0330f2099d0f5e0b9e8de8d1e340c91d6a0f61cb8a6548e2614a1b6a2ad80f4e567f0f134700b1563ccaab71f28e7bf509858d85218166dd9a0e1dfad4bee180b4cdaf6e37623558f64fd124d3d7543aade0b28fb8f193159cea7dfb172174b6c25375c9c1903636bfaa41791b1f2f16158020806a1d95979f678a46a209a8780345d2d092c52b576b5e263e870570cc1084058676fbddb2c93bc87fd81a90f7081c04fb299415f761966614aedeea40386f0dbe97512956c3f16c3e210a364de926e37374637d95d0420de7f2f72365392a6d4392018762cd6aa4d6ec629f6d0605ab86862a34c3f1fb55695ae35e736404044aad617d192e8ff07a16f5c6291c2edb0bf1d601a6b08f1c9b444e31570113124cd20eeb299d30a4546243a9f20ed36fa963edab2f494cd92f766633b97237ccc3485387f4344839f4656fbf1eb7f4f24712f432f3b74df325747405bc9ee39f42f87653322f1d23c92c981953fc107570053ce46b6741410a99cdb1888d33943e191c0a395085b9d14a3fbdc58a3ea16706c937ea44aebc9764df142010eab022c40b28e63da853ae03843bfe02eed35331571ec89895c1ea2256cb7591e63c7a5870455663ef9804b84d524470a08cda9bbbfd07ba6537473163cf030849c5f31679c610d56d5e31c0e73f23098d3a19dd39afe507e25d053e7d5b0d9b18c53b153c2d5b162558939a6e24e7ba02d1d736b6a4c93a4f3bc50d4ab16ef350b411e6f4a734be03242fd67ee47eb4ec3d453d1a9254c4e02f68a366702ef2875932b72125ee81da1c10a336b4a4990a5e36f0b59b00e3471c56314d6e92bcb7bacd6219fd99c1ca50c3342ce62cd98be9458a17cf243c60c09b106e86fab345a997f7b46d4ac1c790c37dbdb93d29c532a5cb097a30f92d47c460ec8345b17ba5db77c1a6533a9448a353663f187517a399583b2f98cb0a8dc3f64d049716a5c8aee6ede0bb6958fc70f2fce706f20622d35e9ff2a1c30dd5e71bebe4a33fd74ab768cd34a2d9ec59845a8f38b5dd6c0008b678876e493c9afc2396a16721142803f1f38c579036858a25a1a1abfae94c7dc1ecb26c1d3b4d96209be238360fc8554e33f5fba2b92abf207b677d433b58275366b836be7081d7b50f9d29652c836ffb11596317cb3aaaf4ed41441298fb386fbd9237227bb7529bf5eeb7711bc6936cd4fba98b8404dd1e8650a3a1bf29869835797b9537db1afc0f4339ad3b296401100520dd43d2cd453534f1df776c0aa184f2e5cb658fee5b54bb44d9ee13b3486c37b1fea4284327ce15400ecd93a0c01852d045c3c7af348d4786845984fde0d086c115d4fcbcfee73688ef61601ce3560d6db6f0a6be4dc05640c575a2d24a6a5b5d697ecc3a6844bf7405f68c5450b1d67b5dfcfcc8f878d787f7f57d3875fdf345f1730f9e7493e9a4acacb7b8832b0141a1bdb082a95d8be8f5280035f42f05f9ecf663fa5d03b056c43bc39ba1a6f7375961c4e94830c51e276cc4bc826518f84f51e8ea6f59a3d12ad9d5ef2ca6db70155cabd655713641a885551ab65a358d2e7baf68a39567ba2278d9493562aa4e903ad6f304d2752064d8dbc8a2bf53e24d2f77e47da1d0519212148daf2cb99453b44c7337db46390a6d67d0bbdfa980bfca35d68df1e904168f64fd6b22710eac8bab8757a9e3bb43c5f907949cddecf0321d728a2bbb74e6cc4959c1516c9b2981150f054ec05bd3844e99a7788d5d018c2dc4642969059601a6928963500f085c84cda6454dfc4be63ba82182104499d778e0e998e1cf9086d7990ed03704753f10cb4df6076341f1d556aae9a15ade459e74817fa1d9cb8d0a816afc5947c81368bda9c3a587565b3c39199bf3e24254c601c43002c37b83e43116f25ebfb206d081d81c34618e53aba8ef65af1c5dff402839d71c0319cb7696922088cb9ab3f2eee8ea79228ae12dc9aa1db9acd1309d7171b47a7043fe73cfb4e6b11a3da910f5e5e734c26b41a93452848e735d1679963a413d69a0d275ba10693fb922d8f8c32310dee718125b29d1366201399eb253ba5a1fed099f9df91e3c59c16dfe8f7074045760527327e1e5852537ae96962553b69d85da962a5a6789d19fe585e257012132a7c91feaf4c58a4fa7c126fe68406f34ebf1f371adb4b30514b18dd6e7e659df07776238e48cb7fabd08b5f6a9fc05a7ffbf019a2632c257bf79636994c807fa2f513f60940800e290c2e684d9162858bca138a8634e23b1bb4b49f77af7eb717a79b2f293f814849a8d7e0aae2a734259395c4bf6a3a8deb37a0638121a9dcf83dfecd0c6c58a8eb05c4706e395a869c3ce01d42e31466fba05a45e4181dddb177fa20fef50a770d9da14cffb55ac3e829bd932eff759eeaeebd37d3ecb38f2046528affc969b008d2f9fad5acb4682f119011cbb4ffb11dae5d91dfe9ec7ba5142086e5c09eb398e3685413a394b385a5e377c4996848d862ed7f70b3bb75cff88cf89db9146ea82b5611569a8bb67dc95ab4135c2a427f12ba1c9b50cf86d1a238ba0c99c3d82dbc90dd0f7b281494df1a25848ecadfe915a95a43247bc5a55e1e2d90ed05f70be8b2e5fc9d5b";
+
+        assert!(PKey::ml_dsa_from_seed(MlDsaParam::MlDsa65, &[]).is_err());
+        assert!(PKey::ml_dsa_from_seed(MlDsaParam::MlDsa65, &[0u8; 31]).is_err());
+
+        let key = PKey::ml_dsa_from_seed(MlDsaParam::MlDsa65, &xi).unwrap();
+        assert_eq!(key.ml_dsa_param(), Some(MlDsaParam::MlDsa65));
+        assert_eq!(hex::encode(key.raw_public_key().unwrap()), expected_pk);
+
+        let pk = key.raw_public_key().unwrap();
+        assert!(PKey::ml_dsa_from_public_bytes(MlDsaParam::MlDsa65, &[]).is_err());
+        assert!(PKey::ml_dsa_from_public_bytes(MlDsaParam::MlDsa65, &pk[..pk.len() - 1]).is_err());
+        let public = PKey::ml_dsa_from_public_bytes(MlDsaParam::MlDsa65, &pk).unwrap();
+        assert_eq!(public.ml_dsa_param(), Some(MlDsaParam::MlDsa65));
+        assert_eq!(public.raw_public_key().unwrap(), pk);
+
+        let other = PKey::generate_ed25519().unwrap();
+        assert!(other.ml_dsa_param().is_none());
+
+        let msg = b"ml-dsa";
+        let mut signer = Signer::new_without_digest(&key).unwrap();
+        let signature = signer.sign_oneshot_to_vec(msg).unwrap();
+        assert_eq!(signature.len(), MlDsaParam::MlDsa65.signature_len());
+        let mut verifier = Verifier::new_without_digest(&public).unwrap();
+        assert!(verifier.verify_oneshot(&signature, msg).unwrap());
     }
 
     #[cfg(ossl350)]

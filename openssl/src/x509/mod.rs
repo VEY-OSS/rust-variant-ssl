@@ -378,6 +378,19 @@ impl X509Builder {
         unsafe { cvt(ffi::X509_sign(self.0.as_ptr(), key.as_ptr(), hash.as_ptr())).map(|_| ()) }
     }
 
+    /// Signs the certificate with a pure signature scheme.
+    ///
+    /// `X509_sign` is called with a null digest. This is the path used by
+    /// Ed25519 and by pure ML-DSA. ML-DSA certificates use the empty context
+    /// string from RFC 9881; this method does not set a context.
+    #[corresponds(X509_sign)]
+    pub fn sign_without_digest<T>(&mut self, key: &PKeyRef<T>) -> Result<(), ErrorStack>
+    where
+        T: HasPrivate,
+    {
+        unsafe { cvt(ffi::X509_sign(self.0.as_ptr(), key.as_ptr(), ptr::null())).map(|_| ()) }
+    }
+
     /// Consumes the builder, returning the certificate.
     pub fn build(self) -> X509 {
         self.0
@@ -1755,6 +1768,24 @@ impl X509ReqBuilder {
         }
     }
 
+    /// Signs the certificate request with a pure signature scheme.
+    ///
+    /// `X509_REQ_sign` is called with a null digest. This is the path used by
+    /// Ed25519 and by pure ML-DSA with the empty context string.
+    pub fn sign_without_digest<T>(&mut self, key: &PKeyRef<T>) -> Result<(), ErrorStack>
+    where
+        T: HasPrivate,
+    {
+        unsafe {
+            cvt(ffi::X509_REQ_sign(
+                self.0.as_ptr(),
+                key.as_ptr(),
+                ptr::null(),
+            ))
+            .map(|_| ())
+        }
+    }
+
     /// Returns the `X509Req`.
     pub fn build(self) -> X509Req {
         self.0
@@ -2195,6 +2226,25 @@ impl X509CrlBuilder {
                 self.0.as_ptr(),
                 key.as_ptr(),
                 hash.as_ptr(),
+            ))
+            .map(|_| ())
+        }
+    }
+
+    /// Signs the certificate revocation list with a pure signature scheme.
+    ///
+    /// `X509_CRL_sign` is called with a null digest. This is the path used by
+    /// Ed25519 and by pure ML-DSA. RFC 9881 CRLs use the empty context string;
+    /// this method does not set a context.
+    pub fn sign_without_digest<T>(&mut self, key: &PKeyRef<T>) -> Result<(), ErrorStack>
+    where
+        T: HasPrivate,
+    {
+        unsafe {
+            cvt(ffi::X509_CRL_sign(
+                self.0.as_ptr(),
+                key.as_ptr(),
+                ptr::null(),
             ))
             .map(|_| ())
         }

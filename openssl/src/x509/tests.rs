@@ -1494,3 +1494,51 @@ fn test_x509_crl_builder() {
     assert!(!critical, "Crl Number extension is not critical");
     assert_eq!(n.to_bn().unwrap().to_string(), "42");
 }
+
+#[cfg(any(ossl350, boringssl, awslc))]
+#[test]
+fn x509_ml_dsa_sign_without_digest() {
+    use crate::pkey::MlDsaParam;
+
+    let xi =
+        hex::decode("f696484048ec21f96cf50a56d0759c448f3779752f0383d37449690694cf7a68").unwrap();
+    let key = PKey::ml_dsa_from_seed(MlDsaParam::MlDsa65, &xi).unwrap();
+
+    let mut builder = ml_dsa_cert_builder(&key);
+    builder.sign_without_digest(&key).unwrap();
+    let cert = builder.build();
+
+    let pem = cert.to_pem().unwrap();
+    let cert = X509::from_pem(&pem).unwrap();
+    let got = cert.public_key().unwrap();
+    assert_eq!(got.raw_public_key().unwrap(), key.raw_public_key().unwrap());
+    assert_eq!(got.ml_dsa_param(), Some(MlDsaParam::MlDsa65));
+    assert!(cert.verify(&got).unwrap());
+
+    let mut hashed = ml_dsa_cert_builder(&key);
+    assert!(hashed.sign(&key, MessageDigest::sha256()).is_err());
+}
+
+#[cfg(any(ossl350, boringssl, awslc))]
+fn ml_dsa_cert_builder(key: &PKeyRef<Private>) -> crate::x509::X509Builder {
+    let mut name = X509Name::builder().unwrap();
+    name.append_entry_by_nid(Nid::COMMONNAME, "ml-dsa.example")
+        .unwrap();
+    let name = name.build();
+
+    let mut builder = X509::builder().unwrap();
+    builder.set_version(2).unwrap();
+    builder
+        .set_serial_number(&BigNum::from_u32(1).unwrap().to_asn1_integer().unwrap())
+        .unwrap();
+    builder.set_subject_name(&name).unwrap();
+    builder.set_issuer_name(&name).unwrap();
+    builder
+        .set_not_before(&Asn1Time::days_from_now(0).unwrap())
+        .unwrap();
+    builder
+        .set_not_after(&Asn1Time::days_from_now(1).unwrap())
+        .unwrap();
+    builder.set_pubkey(key).unwrap();
+    builder
+}
