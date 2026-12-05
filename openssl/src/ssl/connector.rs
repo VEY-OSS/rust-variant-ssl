@@ -3,7 +3,7 @@ use std::io::{Read, Write};
 use std::ops::{Deref, DerefMut};
 
 use crate::error::ErrorStack;
-#[cfg(any(ossl111, libressl))]
+#[cfg(any(ossl111, libressl, boringssl, awslc))]
 use crate::ssl::SslVersion;
 use crate::ssl::{
     HandshakeError, Ssl, SslContext, SslContextBuilder, SslContextRef, SslMethod, SslMode,
@@ -265,6 +265,59 @@ impl SslAcceptor {
         Ok(SslAcceptorBuilder(ctx))
     }
 
+    /// Creates a new builder configured to connect to non-legacy clients. This should generally be
+    /// considered a reasonable default choice.
+    ///
+    /// This corresponds to the intermediate configuration of version 6 of the server-side TLS
+    /// recommendations. See its [documentation][docs] for more details on specifics.
+    ///
+    /// TLS 1.2 offers the six ECDHE AES-GCM and ChaCha20-Poly1305 suites. TLS 1.3 offers
+    /// `TLS_AES_128_GCM_SHA256`, `TLS_AES_256_GCM_SHA384`, and `TLS_CHACHA20_POLY1305_SHA256`.
+    /// BoringSSL and AWS-LC leave the TLS 1.3 suite order at the library default, which is already
+    /// those three suites.
+    ///
+    /// [docs]: https://docs.tlsref.org/server-side-tls
+    pub fn mozilla_intermediate_v6(method: SslMethod) -> Result<SslAcceptorBuilder, ErrorStack> {
+        let mut ctx = ctx(method)?;
+        ctx.set_options(SslOptions::NO_TLSV1 | SslOptions::NO_TLSV1_1);
+        setup_dh_params(&mut ctx)?;
+        #[cfg(any(ossl111, libressl, boringssl, awslc))]
+        set_v6_groups(&mut ctx)?;
+        ctx.set_cipher_list(
+            "ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:\
+             ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305",
+        )?;
+        #[cfg(any(ossl111, libressl))]
+        ctx.set_ciphersuites(
+            "TLS_AES_128_GCM_SHA256:TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256",
+        )?;
+        Ok(SslAcceptorBuilder(ctx))
+    }
+
+    /// Creates a new builder configured to connect to modern clients.
+    ///
+    /// This corresponds to the modern configuration of version 6 of the server-side TLS
+    /// recommendations. See its [documentation][docs] for more details on specifics.
+    ///
+    /// Only TLS 1.3 is enabled, with `TLS_AES_128_GCM_SHA256`, `TLS_AES_256_GCM_SHA384`, and
+    /// `TLS_CHACHA20_POLY1305_SHA256`. BoringSSL and AWS-LC leave that suite order at the library
+    /// default, which is already those three. Groups match [`SslAcceptor::mozilla_intermediate_v6`].
+    ///
+    /// Requires OpenSSL 1.1.1 or newer, LibreSSL, BoringSSL, or AWS-LC.
+    ///
+    /// [docs]: https://docs.tlsref.org/server-side-tls
+    #[cfg(any(ossl111, libressl, boringssl, awslc))]
+    pub fn mozilla_modern_v6(method: SslMethod) -> Result<SslAcceptorBuilder, ErrorStack> {
+        let mut ctx = ctx(method)?;
+        ctx.set_min_proto_version(Some(SslVersion::TLS1_3))?;
+        set_v6_groups(&mut ctx)?;
+        #[cfg(any(ossl111, libressl))]
+        ctx.set_ciphersuites(
+            "TLS_AES_128_GCM_SHA256:TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256",
+        )?;
+        Ok(SslAcceptorBuilder(ctx))
+    }
+
     /// Creates a new builder configured to connect to tls clients using tongsuo.
     ///
     /// Requires Tongsuo.
@@ -274,11 +327,10 @@ impl SslAcceptor {
         ctx.enable_ntls();
         ctx.set_options(SslOptions::NO_TLSV1 | SslOptions::NO_TLSV1_1);
         setup_dh_params(&mut ctx)?;
-        ctx.set_groups_list("X25519:P-256:P-384")?;
+        set_tongsuo_auto_groups(&mut ctx)?;
         ctx.set_cipher_list(
             "ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:\
              ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:\
-             DHE-RSA-AES128-GCM-SHA256:DHE-RSA-AES256-GCM-SHA384:DHE-RSA-CHACHA20-POLY1305:\
              ECDHE-SM2-SM4-CBC-SM3:ECDHE-SM2-SM4-GCM-SM3:ECC-SM2-SM4-CBC-SM3:ECC-SM2-SM4-GCM-SM3:\
              RSA-SM4-CBC-SM3:RSA-SM4-GCM-SM3:RSA-SM4-CBC-SHA256:RSA-SM4-GCM-SHA256",
         )?;
@@ -296,11 +348,10 @@ impl SslAcceptor {
         let mut ctx = ctx(SslMethod::tls_server())?;
         ctx.set_options(SslOptions::NO_TLSV1 | SslOptions::NO_TLSV1_1);
         setup_dh_params(&mut ctx)?;
-        ctx.set_groups_list("X25519:P-256:P-384")?;
+        set_v6_groups(&mut ctx)?;
         ctx.set_cipher_list(
             "ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:\
-             ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:\
-             DHE-RSA-AES128-GCM-SHA256:DHE-RSA-AES256-GCM-SHA384:DHE-RSA-CHACHA20-POLY1305"
+             ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305",
         )?;
         ctx.set_ciphersuites(
             "TLS_AES_128_GCM_SHA256:TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:TLS_SM4_GCM_SM3",
@@ -366,6 +417,34 @@ impl Deref for SslAcceptorBuilder {
 impl DerefMut for SslAcceptorBuilder {
     fn deref_mut(&mut self) -> &mut SslContextBuilder {
         &mut self.0
+    }
+}
+
+/// Groups for the version 6 server profiles.
+///
+/// OpenSSL 3.5+, Tongsuo 8.5, LibreSSL 4.3+, BoringSSL, and AWS-LC accept
+/// `X25519MLKEM768`. Older LibreSSL and OpenSSL reject that name, and
+/// `set_groups_list` then fails.
+#[cfg(any(ossl111, libressl, boringssl, awslc))]
+fn set_v6_groups(ctx: &mut SslContextBuilder) -> Result<(), ErrorStack> {
+    cfg_if! {
+        if #[cfg(any(ossl350, tongsuo850, libressl430, boringssl, awslc))] {
+            ctx.set_groups_list("X25519MLKEM768:X25519:P-256:P-384")
+        } else {
+            ctx.set_groups_list("X25519:P-256:P-384")
+        }
+    }
+}
+
+/// Same groups as `set_v6_groups`, with `curveSM2` retained for NTLS.
+#[cfg(tongsuo)]
+fn set_tongsuo_auto_groups(ctx: &mut SslContextBuilder) -> Result<(), ErrorStack> {
+    cfg_if! {
+        if #[cfg(any(ossl350, tongsuo850))] {
+            ctx.set_groups_list("X25519MLKEM768:X25519:P-256:P-384:curveSM2")
+        } else {
+            ctx.set_groups_list("X25519:P-256:P-384:curveSM2")
+        }
     }
 }
 

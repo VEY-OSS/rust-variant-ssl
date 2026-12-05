@@ -947,6 +947,25 @@ fn connector_client_server_mozilla_modern_v5() {
 }
 
 #[test]
+fn connector_client_server_mozilla_intermediate_v6() {
+    test_mozilla_server(SslAcceptor::mozilla_intermediate_v6);
+}
+
+#[test]
+#[cfg(any(ossl111, libressl, boringssl, awslc))]
+fn connector_client_server_mozilla_modern_v6() {
+    test_mozilla_server(SslAcceptor::mozilla_modern_v6);
+}
+
+#[test]
+#[cfg(tongsuo)]
+fn tongsuo_profiles_accept_v6_groups() {
+    SslAcceptor::tongsuo_tls().unwrap();
+    SslAcceptor::tongsuo_auto().unwrap();
+    SslAcceptor::tongsuo_tlcp().unwrap();
+}
+
+#[test]
 fn shutdown() {
     let mut server = Server::builder();
     server.io_cb(|mut s| {
