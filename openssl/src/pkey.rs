@@ -315,8 +315,10 @@ impl<T> PKeyRef<T> {
     ///
     /// OpenSSL 3 provider keys report `EVP_PKEY_id` as `-1`, so the name is
     /// checked with [`PKeyRef::is_a`]. AWS-LC reports `EVP_PKEY_PQDSA` for every
-    /// parameter set and the NID comes from `EVP_PKEY_pqdsa_get_type`. BoringSSL
-    /// reports `EVP_PKEY_ML_DSA_44`, `EVP_PKEY_ML_DSA_65`, or `EVP_PKEY_ML_DSA_87`.
+    /// parameter set and the NID comes from `EVP_PKEY_pqdsa_get_type`. That
+    /// function is absent from AWS-LC FIPS, which identifies the set by
+    /// `EVP_PKEY_size` (the signature length). BoringSSL reports
+    /// `EVP_PKEY_ML_DSA_44`, `EVP_PKEY_ML_DSA_65`, or `EVP_PKEY_ML_DSA_87`.
     #[cfg(any(ossl350, boringssl, awslc))]
     pub fn ml_dsa_param(&self) -> Option<MlDsaParam> {
         #[cfg(ossl350)]
@@ -331,7 +333,7 @@ impl<T> PKeyRef<T> {
                 None
             }
         }
-        #[cfg(awslc)]
+        #[cfg(all(awslc, not(awslc_fips)))]
         {
             unsafe {
                 if ffi::EVP_PKEY_id(self.as_ptr()) != ffi::EVP_PKEY_PQDSA {
@@ -343,6 +345,18 @@ impl<T> PKeyRef<T> {
                     ffi::NID_MLDSA87 => Some(MlDsaParam::MlDsa87),
                     _ => None,
                 }
+            }
+        }
+        #[cfg(awslc_fips)]
+        {
+            if unsafe { ffi::EVP_PKEY_id(self.as_ptr()) } != ffi::EVP_PKEY_PQDSA {
+                return None;
+            }
+            match self.size() {
+                n if n == MlDsaParam::MlDsa44.signature_len() => Some(MlDsaParam::MlDsa44),
+                n if n == MlDsaParam::MlDsa65.signature_len() => Some(MlDsaParam::MlDsa65),
+                n if n == MlDsaParam::MlDsa87.signature_len() => Some(MlDsaParam::MlDsa87),
+                _ => None,
             }
         }
         #[cfg(boringssl)]
