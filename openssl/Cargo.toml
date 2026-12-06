@@ -1,6 +1,6 @@
 [package]
 name = "variant-ssl"
-version = "0.18.5"
+version = "0.18.6"
 license = "Apache-2.0"
 description = "Bindings for OpenSSL variants such as BoringSSL / AWS-LC / Tongsuo"
 repository = "https://github.com/VEY-OSS/rust-variant-ssl"
