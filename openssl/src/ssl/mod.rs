@@ -2135,7 +2135,9 @@ impl SslContextBuilder {
         }
     }
 
-    fn ex_data_mut<T>(&mut self, index: Index<SslContext, T>) -> Option<&mut T> {
+    /// Returns a mutable reference to the extra data at the specified index.
+    #[corresponds(SSL_CTX_get_ex_data)]
+    pub fn ex_data_mut<T>(&mut self, index: Index<SslContext, T>) -> Option<&mut T> {
         unsafe {
             let data = ffi::SSL_CTX_get_ex_data(self.as_ptr(), index.as_raw());
             if data.is_null() {
