@@ -133,3 +133,18 @@ extern "C" {
     ) -> c_int;
     pub fn BIO_err_is_non_fatal(errcode: c_uint) -> c_int;
 }
+
+#[cfg(all(ossl320, not(osslconf = "OPENSSL_NO_SOCK")))]
+extern "C" {
+    pub fn BIO_ADDR_clear(ap: *mut BIO_ADDR);
+    pub fn BIO_ADDR_family(ap: *const BIO_ADDR) -> c_int;
+    pub fn BIO_ADDR_rawmake(
+        ap: *mut BIO_ADDR,
+        family: c_int,
+        where_: *const c_void,
+        wherelen: usize,
+        port: u16,
+    ) -> c_int;
+    pub fn BIO_ADDR_rawaddress(ap: *const BIO_ADDR, p: *mut c_void, l: *mut usize) -> c_int;
+    pub fn BIO_ADDR_rawport(ap: *const BIO_ADDR) -> u16;
+}

@@ -45,6 +45,7 @@ cfg_if! {
         pub const BIO_CTRL_DGRAM_SET_CAPS: c_int = 87;
         pub const BIO_CTRL_DGRAM_GET_NO_TRUNC: c_int = 88;
         pub const BIO_CTRL_DGRAM_SET_NO_TRUNC: c_int = 89;
+        pub const BIO_R_NON_FATAL: c_int = 112;
 
         pub unsafe fn BIO_dgram_get_no_trunc(bio: *mut BIO) -> c_int {
             BIO_ctrl(bio, BIO_CTRL_DGRAM_GET_NO_TRUNC, 0, ptr::null_mut()) as c_int

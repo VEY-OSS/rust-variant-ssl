@@ -105,6 +105,7 @@ use std::path::Path;
 use std::ptr;
 use std::str;
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
+use std::time::Duration;
 
 pub use crate::ssl::connector::{
     ConnectConfiguration, SslAcceptor, SslAcceptorBuilder, SslConnector, SslConnectorBuilder,
@@ -2945,6 +2946,22 @@ impl fmt::Debug for SslRef {
     }
 }
 
+fn duration_from_timeout(
+    rc: c_int,
+    tv_sec: impl Into<i64>,
+    tv_usec: impl Into<i64>,
+) -> Option<Duration> {
+    if rc != 1 {
+        return None;
+    }
+    let sec = tv_sec.into();
+    let usec = tv_usec.into();
+    if sec < 0 || usec < 0 {
+        return None;
+    }
+    Some(Duration::new(sec as u64, (usec as u32) * 1_000))
+}
+
 impl SslRef {
     #[cfg(not(feature = "tongsuo"))]
     fn get_raw_rbio(&self) -> *mut ffi::BIO {
@@ -2961,6 +2978,22 @@ impl SslRef {
 
     fn get_error(&self, ret: c_int) -> ErrorCode {
         unsafe { ErrorCode::from_raw(ffi::SSL_get_error(self.as_ptr(), ret)) }
+    }
+
+    fn error_from_ret(&self, ret: c_int) -> Error {
+        let code = self.get_error(ret);
+        let cause = match code {
+            ErrorCode::SSL | ErrorCode::SYSCALL => {
+                let stack = ErrorStack::get();
+                if stack.errors().is_empty() {
+                    None
+                } else {
+                    Some(InnerError::Ssl(stack))
+                }
+            }
+            _ => None,
+        };
+        Error { code, cause }
     }
 
     /// Sets the mode used by the SSL, returning the new mode bit mask.
@@ -3994,6 +4027,48 @@ impl SslRef {
     #[corresponds(SSL_set_mtu)]
     pub fn set_mtu(&mut self, mtu: u32) -> Result<(), ErrorStack> {
         unsafe { cvt(ffi::SSL_set_mtu(self.as_ptr(), mtu as MtuTy) as c_int).map(|_| ()) }
+    }
+
+    /// Returns the pending DTLS retransmit timeout.
+    ///
+    /// `None` means no handshake timer is running.
+    #[corresponds(DTLSv1_get_timeout)]
+    #[cfg(any(boringssl, awslc))]
+    pub fn dtls_timeout(&self) -> Option<Duration> {
+        let mut tv = ffi::timeval {
+            tv_sec: 0,
+            tv_usec: 0,
+        };
+        let rc = unsafe { ffi::DTLSv1_get_timeout(self.as_ptr(), &mut tv) };
+        duration_from_timeout(rc, tv.tv_sec, tv.tv_usec)
+    }
+
+    /// Returns the pending DTLS retransmit timeout.
+    ///
+    /// `None` means no handshake timer is running.
+    #[corresponds(DTLSv1_get_timeout)]
+    #[cfg(not(any(boringssl, awslc)))]
+    pub fn dtls_timeout(&self) -> Option<Duration> {
+        let mut tv = libc::timeval {
+            tv_sec: 0,
+            tv_usec: 0,
+        };
+        let rc = unsafe { ffi::DTLSv1_get_timeout(self.as_ptr(), &mut tv) };
+        duration_from_timeout(rc, tv.tv_sec, tv.tv_usec)
+    }
+
+    /// Runs the DTLS retransmit timer.
+    ///
+    /// `Ok(true)` means a flight was retransmitted. `Ok(false)` means no timer
+    /// had expired.
+    #[corresponds(DTLSv1_handle_timeout)]
+    pub fn dtls_handle_timeout(&mut self) -> Result<bool, Error> {
+        let rc = unsafe { ffi::DTLSv1_handle_timeout(self.as_ptr()) };
+        if rc < 0 {
+            Err(self.error_from_ret(rc))
+        } else {
+            Ok(rc > 0)
+        }
     }
 
     /// Returns the PSK identity hint used during connection setup.

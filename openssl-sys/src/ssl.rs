@@ -280,6 +280,20 @@ pub unsafe fn SSL_set_mtu(ssl: *mut SSL, mtu: c_long) -> c_long {
     SSL_ctrl(ssl, SSL_CTRL_SET_MTU, mtu, ptr::null_mut())
 }
 
+// `DTLSv1_get_timeout` and `DTLSv1_handle_timeout` are macros over `SSL_ctrl`
+// on OpenSSL, Tongsuo, and LibreSSL. BoringSSL and AWS-LC export real
+// functions from their own bindings.
+pub const DTLS_CTRL_GET_TIMEOUT: c_int = 73;
+pub const DTLS_CTRL_HANDLE_TIMEOUT: c_int = 74;
+
+pub unsafe fn DTLSv1_get_timeout(ssl: *mut SSL, arg: *mut libc::timeval) -> c_int {
+    SSL_ctrl(ssl, DTLS_CTRL_GET_TIMEOUT, 0, arg.cast()) as c_int
+}
+
+pub unsafe fn DTLSv1_handle_timeout(ssl: *mut SSL) -> c_int {
+    SSL_ctrl(ssl, DTLS_CTRL_HANDLE_TIMEOUT, 0, ptr::null_mut()) as c_int
+}
+
 #[cfg(ossl110)]
 pub unsafe fn SSL_get_extms_support(ssl: *mut SSL) -> c_long {
     SSL_ctrl(ssl, SSL_CTRL_GET_EXTMS_SUPPORT, 0, ptr::null_mut())

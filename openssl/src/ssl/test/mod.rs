@@ -1677,6 +1677,14 @@ fn dtls_cookie_generate_cb_oversize_length_rejected() {
 }
 
 #[test]
+fn dtls_timer_is_idle_before_handshake() {
+    let ctx = SslContext::builder(SslMethod::dtls_server()).unwrap();
+    let mut ssl = Ssl::new(&ctx.build()).unwrap();
+    assert!(ssl.dtls_timeout().is_none());
+    assert!(!ssl.dtls_handle_timeout().unwrap());
+}
+
+#[test]
 fn sni_callback_swapped_ctx() {
     static CALLED_BACK: AtomicBool = AtomicBool::new(false);
 
