@@ -10,6 +10,20 @@ pub const BIO_CTRL_FLUSH: c_int = 11;
 pub const BIO_CTRL_DGRAM_QUERY_MTU: c_int = 40;
 pub const BIO_C_SET_BUF_MEM_EOF_RETURN: c_int = 130;
 
+pub const BIO_TYPE_SOURCE_SINK: c_int = 0x0400;
+pub const BIO_TYPE_DESCRIPTOR: c_int = 0x0100;
+pub const BIO_TYPE_DGRAM: c_int = 21 | BIO_TYPE_SOURCE_SINK | BIO_TYPE_DESCRIPTOR;
+
+pub const BIO_CTRL_PENDING: c_int = 10;
+pub const BIO_CTRL_WPENDING: c_int = 13;
+pub const BIO_CTRL_DGRAM_GET_MTU: c_int = 41;
+pub const BIO_CTRL_DGRAM_SET_MTU: c_int = 42;
+pub const BIO_CTRL_DGRAM_MTU_EXCEEDED: c_int = 43;
+pub const BIO_CTRL_DGRAM_SET_NEXT_TIMEOUT: c_int = 45;
+pub const BIO_CTRL_DGRAM_GET_FALLBACK_MTU: c_int = 47;
+pub const BIO_CTRL_DGRAM_GET_MTU_OVERHEAD: c_int = 49;
+pub const BIO_CTRL_DGRAM_SET_PEEK_MODE: c_int = 71;
+
 pub unsafe fn BIO_set_retry_read(b: *mut BIO) {
     BIO_set_flags(b, BIO_FLAGS_READ | BIO_FLAGS_SHOULD_RETRY)
 }
@@ -36,12 +50,17 @@ cfg_if! {
     if #[cfg(ossl320)] {
         use std::ptr;
 
-        pub const BIO_CTRL_DGRAM_GET_MTU: c_int = 41;
-        pub const BIO_CTRL_DGRAM_SET_MTU: c_int = 42;
+        pub const BIO_CTRL_DGRAM_GET_EFFECTIVE_CAPS: c_int = 85;
+        pub const BIO_CTRL_DGRAM_GET_CAPS: c_int = 86;
+        pub const BIO_CTRL_GET_RPOLL_DESCRIPTOR: c_int = 91;
+        pub const BIO_CTRL_GET_WPOLL_DESCRIPTOR: c_int = 92;
+        pub const BIO_DGRAM_CAP_HANDLES_DST_ADDR: c_long = 1 << 1;
+        pub const BIO_DGRAM_CAP_PROVIDES_SRC_ADDR: c_long = 1 << 2;
+        pub const BIO_POLL_DESCRIPTOR_TYPE_SOCK_FD: u32 = 1;
+
         pub const BIO_CTRL_DGRAM_GET_LOCAL_ADDR_CAP: c_int = 82;
         pub const BIO_CTRL_DGRAM_GET_LOCAL_ADDR_ENABLE: c_int = 83;
         pub const BIO_CTRL_DGRAM_SET_LOCAL_ADDR_ENABLE: c_int = 84;
-        pub const BIO_CTRL_DGRAM_GET_CAPS: c_int = 86;
         pub const BIO_CTRL_DGRAM_SET_CAPS: c_int = 87;
         pub const BIO_CTRL_DGRAM_GET_NO_TRUNC: c_int = 88;
         pub const BIO_CTRL_DGRAM_SET_NO_TRUNC: c_int = 89;

@@ -28,10 +28,24 @@ pub enum ASN1_UTF8STRING {}
 
 pub enum bio_st {} // FIXME remove
 pub enum BIO {}
+
 cfg_if! {
     if #[cfg(ossl320)] {
+        /// Layout of OpenSSL `BIO_POLL_DESCRIPTOR` (`bio_poll_descriptor_st`).
+        #[repr(C)]
+        pub struct BIO_POLL_DESCRIPTOR {
+            pub type_: u32,
+            pub value: BIO_POLL_DESCRIPTOR_VALUE,
+        }
+
+        #[repr(C)]
+        pub union BIO_POLL_DESCRIPTOR_VALUE {
+            pub fd: c_int,
+            pub custom: *mut c_void,
+            pub custom_ui: usize,
+        }
+
         pub enum BIO_ADDR {}
-        pub enum BIO_POLL_DESCRIPTOR {}
         #[repr(C)]
         pub struct BIO_MSG {
             pub data: *mut c_void,

@@ -145,6 +145,7 @@ fn main() {
             || s == "DIST_POINT_NAME_st_anon_union"
             || s == "PKCS7_data"
             || s == "ASN1_TYPE_value"
+            || s == "BIO_POLL_DESCRIPTOR_VALUE"
     });
     cfg.skip_struct(|st| {
         let s = st.ident();
@@ -174,7 +175,8 @@ fn main() {
             (s == "DIST_POINT_NAME" && f == "name") || // union
             (s == "X509_OBJECT" && f == "data") || // union
             (s == "PKCS7" && f == "d") || // union
-            (s == "ASN1_TYPE" && f == "value") // union
+            (s == "ASN1_TYPE" && f == "value") || // union
+            (s == "BIO_POLL_DESCRIPTOR" && f == "value")
     });
     cfg.skip_signededness(|s| {
         s.ends_with("_cb")

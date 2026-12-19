@@ -110,6 +110,7 @@ use std::time::Duration;
 pub use crate::ssl::connector::{
     ConnectConfiguration, SslAcceptor, SslAcceptorBuilder, SslConnector, SslConnectorBuilder,
 };
+pub use crate::ssl::dgram::{DatagramTransport, DgramIn, DgramOut, SslDgram};
 pub use crate::ssl::error::{Error, ErrorCode, HandshakeError};
 
 mod bio;
@@ -117,6 +118,7 @@ mod callbacks;
 #[cfg(any(boringssl, awslc))]
 mod client_hello;
 mod connector;
+mod dgram;
 mod error;
 #[cfg(test)]
 mod test;
