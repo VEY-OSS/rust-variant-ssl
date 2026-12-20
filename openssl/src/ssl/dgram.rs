@@ -31,6 +31,17 @@ const FALLBACK_MTU: c_long = 1200;
 #[cfg(ossl320)]
 const MAX_MSGS: usize = 64;
 
+// `libc` 0.2.191 dropped the Winsock address families. OpenSSL's
+// `BIO_ADDR_family` uses the same values as `windows-sys`.
+#[cfg(all(ossl320, windows))]
+const AF_INET: c_int = windows_sys::Win32::Networking::WinSock::AF_INET as c_int;
+#[cfg(all(ossl320, windows))]
+const AF_INET6: c_int = windows_sys::Win32::Networking::WinSock::AF_INET6 as c_int;
+#[cfg(all(ossl320, not(windows)))]
+const AF_INET: c_int = libc::AF_INET;
+#[cfg(all(ossl320, not(windows)))]
+const AF_INET6: c_int = libc::AF_INET6;
+
 /// One outbound datagram passed to [`DatagramTransport::send_mmsg`].
 pub struct DgramOut<'a> {
     pub data: &'a [u8],
@@ -559,14 +570,14 @@ fn addr_from_bio(addr: *mut ffi::BIO_ADDR) -> Option<SocketAddr> {
         let family = ffi::BIO_ADDR_family(addr);
         // `BIO_ADDR_rawport` returns the port in network byte order.
         let port = u16::from_be(ffi::BIO_ADDR_rawport(addr));
-        if family == libc::AF_INET {
+        if family == AF_INET {
             let mut raw = [0u8; 4];
             let mut len = raw.len();
             if ffi::BIO_ADDR_rawaddress(addr, raw.as_mut_ptr().cast(), &mut len) != 1 {
                 return None;
             }
             Some(SocketAddr::from((raw, port)))
-        } else if family == libc::AF_INET6 {
+        } else if family == AF_INET6 {
             let mut raw = [0u8; 16];
             let mut len = raw.len();
             if ffi::BIO_ADDR_rawaddress(addr, raw.as_mut_ptr().cast(), &mut len) != 1 {
@@ -587,7 +598,7 @@ fn addr_to_bio(addr: SocketAddr, out: *mut ffi::BIO_ADDR) {
                 let ip = v4.ip().octets();
                 ffi::BIO_ADDR_rawmake(
                     out,
-                    libc::AF_INET,
+                    AF_INET,
                     ip.as_ptr().cast(),
                     ip.len(),
                     v4.port().to_be(),
@@ -597,7 +608,7 @@ fn addr_to_bio(addr: SocketAddr, out: *mut ffi::BIO_ADDR) {
                 let ip = v6.ip().octets();
                 ffi::BIO_ADDR_rawmake(
                     out,
-                    libc::AF_INET6,
+                    AF_INET6,
                     ip.as_ptr().cast(),
                     ip.len(),
                     v6.port().to_be(),

@@ -30,5 +30,8 @@ libc = "0.2"
 openssl-macros = { version = "0.1.1" }
 ffi = { package = "variant-ssl-sys", version = "0.18.9", path = "../openssl-sys" }
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.101", features = ["Win32_Networking_WinSock"] }
+
 [dev-dependencies]
 hex = "0.4"
