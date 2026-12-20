@@ -4034,28 +4034,17 @@ impl SslRef {
     /// Returns the pending DTLS retransmit timeout.
     ///
     /// `None` means no handshake timer is running.
-    #[corresponds(DTLSv1_get_timeout)]
-    #[cfg(any(boringssl, awslc))]
-    pub fn dtls_timeout(&self) -> Option<Duration> {
-        let mut tv = ffi::timeval {
-            tv_sec: 0,
-            tv_usec: 0,
-        };
-        let rc = unsafe { ffi::DTLSv1_get_timeout(self.as_ptr(), &mut tv) };
-        duration_from_timeout(rc, tv.tv_sec, tv.tv_usec)
-    }
-
-    /// Returns the pending DTLS retransmit timeout.
     ///
-    /// `None` means no handshake timer is running.
+    /// BoringSSL and AWS-LC only forward-declare `struct timeval` on Windows, so
+    /// their bindgen type has no `tv_sec` / `tv_usec`. The C function still
+    /// writes a Winsock `timeval`, which is what `libc::timeval` is on Windows.
     #[corresponds(DTLSv1_get_timeout)]
-    #[cfg(not(any(boringssl, awslc)))]
     pub fn dtls_timeout(&self) -> Option<Duration> {
         let mut tv = libc::timeval {
             tv_sec: 0,
             tv_usec: 0,
         };
-        let rc = unsafe { ffi::DTLSv1_get_timeout(self.as_ptr(), &mut tv) };
+        let rc = unsafe { ffi::DTLSv1_get_timeout(self.as_ptr(), (&raw mut tv).cast()) };
         duration_from_timeout(rc, tv.tv_sec, tv.tv_usec)
     }
 
