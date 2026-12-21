@@ -110,7 +110,7 @@ use std::time::Duration;
 pub use crate::ssl::connector::{
     ConnectConfiguration, SslAcceptor, SslAcceptorBuilder, SslConnector, SslConnectorBuilder,
 };
-pub use crate::ssl::dgram::{DatagramTransport, DgramIn, DgramOut, SslDgram};
+pub use crate::ssl::dgram::{DatagramTransport, DgramIn, DgramOut, PollDescriptor, SslDgram};
 pub use crate::ssl::error::{Error, ErrorCode, HandshakeError};
 
 mod bio;

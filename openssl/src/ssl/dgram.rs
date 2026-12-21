@@ -57,6 +57,28 @@ pub struct DgramIn<'a> {
     pub peer: Option<SocketAddr>,
 }
 
+/// What `BIO_CTRL_GET_RPOLL_DESCRIPTOR` and `BIO_CTRL_GET_WPOLL_DESCRIPTOR` report.
+///
+/// A socket uses the platform handle. Anything else uses [`PollDescriptor::Custom`]
+/// with a type of at least `BIO_POLL_DESCRIPTOR_CUSTOM_START` (8192).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum PollDescriptor {
+    /// `BIO_POLL_DESCRIPTOR_TYPE_SOCK_FD` stored in `value.fd`.
+    #[cfg(unix)]
+    Fd(std::os::fd::RawFd),
+    /// Winsock `SOCKET`, stored in `value.custom_ui`.
+    ///
+    /// `SOCKET` does not fit in `value.fd`. On little-endian the low 32 bits
+    /// are still visible as `value.fd`, which is what OpenSSL's own Windows
+    /// BIOs read.
+    #[cfg(windows)]
+    Socket(std::os::windows::io::RawSocket),
+    /// Caller-defined descriptor. `type_id` must be at least
+    /// `BIO_POLL_DESCRIPTOR_CUSTOM_START`. The token is `value.custom_ui`.
+    Custom { type_id: u32, token: usize },
+}
+
 /// Byte transport behind a DTLS datagram BIO.
 ///
 /// `send` and `recv` move one datagram. `send_mmsg` and `recv_mmsg` move a
@@ -108,9 +130,13 @@ pub trait DatagramTransport {
 
     fn set_peek_mode(&mut self, enabled: bool);
 
-    /// Socket to report from `BIO_CTRL_GET_RPOLL_DESCRIPTOR` and
-    /// `BIO_CTRL_GET_WPOLL_DESCRIPTOR`. `None` leaves the control unanswered.
-    fn poll_fd(&self) -> Option<c_int> {
+    /// Descriptor for one direction.
+    ///
+    /// `write` is false for `BIO_CTRL_GET_RPOLL_DESCRIPTOR` and true for
+    /// `BIO_CTRL_GET_WPOLL_DESCRIPTOR`. `None` leaves that control unanswered.
+    /// Read and write may be different handles.
+    fn poll_descriptor(&self, write: bool) -> Option<PollDescriptor> {
+        let _ = write;
         None
     }
 }
@@ -343,7 +369,7 @@ unsafe extern "C" fn ctrl<S: DatagramTransport>(
             }
             #[cfg(ossl320)]
             ffi::BIO_CTRL_GET_RPOLL_DESCRIPTOR | ffi::BIO_CTRL_GET_WPOLL_DESCRIPTOR => {
-                write_poll_descriptor(transport, ptr)
+                write_poll_descriptor(transport, ptr, cmd == ffi::BIO_CTRL_GET_WPOLL_DESCRIPTOR)
             }
             _ => 0,
         }
@@ -351,17 +377,38 @@ unsafe extern "C" fn ctrl<S: DatagramTransport>(
 }
 
 #[cfg(ossl320)]
-fn write_poll_descriptor(transport: &impl DatagramTransport, ptr: *mut c_void) -> c_long {
+fn write_poll_descriptor(
+    transport: &impl DatagramTransport,
+    ptr: *mut c_void,
+    write: bool,
+) -> c_long {
     if ptr.is_null() {
         return 0;
     }
-    let Some(fd) = transport.poll_fd() else {
+    let Some(reported) = transport.poll_descriptor(write) else {
         return 0;
     };
     unsafe {
         let desc = &mut *ptr.cast::<ffi::BIO_POLL_DESCRIPTOR>();
-        desc.type_ = ffi::BIO_POLL_DESCRIPTOR_TYPE_SOCK_FD;
-        desc.value.fd = fd;
+        match reported {
+            #[cfg(unix)]
+            PollDescriptor::Fd(fd) => {
+                desc.type_ = ffi::BIO_POLL_DESCRIPTOR_TYPE_SOCK_FD;
+                desc.value.fd = fd;
+            }
+            #[cfg(windows)]
+            PollDescriptor::Socket(socket) => {
+                desc.type_ = ffi::BIO_POLL_DESCRIPTOR_TYPE_SOCK_FD;
+                desc.value.custom_ui = socket as usize;
+            }
+            PollDescriptor::Custom { type_id, token } => {
+                if type_id < ffi::BIO_POLL_DESCRIPTOR_CUSTOM_START {
+                    return 0;
+                }
+                desc.type_ = type_id;
+                desc.value.custom_ui = token;
+            }
+        }
     }
     1
 }

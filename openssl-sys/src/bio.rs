@@ -57,6 +57,7 @@ cfg_if! {
         pub const BIO_DGRAM_CAP_HANDLES_DST_ADDR: c_long = 1 << 1;
         pub const BIO_DGRAM_CAP_PROVIDES_SRC_ADDR: c_long = 1 << 2;
         pub const BIO_POLL_DESCRIPTOR_TYPE_SOCK_FD: u32 = 1;
+        pub const BIO_POLL_DESCRIPTOR_CUSTOM_START: u32 = 8192;
 
         pub const BIO_CTRL_DGRAM_GET_LOCAL_ADDR_CAP: c_int = 82;
         pub const BIO_CTRL_DGRAM_GET_LOCAL_ADDR_ENABLE: c_int = 83;
