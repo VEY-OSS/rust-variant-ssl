@@ -345,10 +345,16 @@ unsafe extern "C" fn ctrl<S: DatagramTransport>(
             #[cfg(not(boringssl))]
             ffi::BIO_CTRL_DGRAM_GET_MTU => transport.mtu() as c_long,
             ffi::BIO_CTRL_DGRAM_SET_MTU => {
-                if num <= 0 || num > u32::MAX as c_long {
+                // `c_long` is 32-bit on Windows, i686, and ARM. Casting
+                // `u32::MAX` to `c_long` becomes `-1` there, so convert the
+                // control argument to `u32` before checking the range.
+                let Ok(mtu) = u32::try_from(num) else {
+                    return 0;
+                };
+                if mtu == 0 {
                     return 0;
                 }
-                transport.set_mtu(num as u32);
+                transport.set_mtu(mtu);
                 num
             }
             ffi::BIO_CTRL_DGRAM_GET_FALLBACK_MTU => FALLBACK_MTU,
@@ -776,11 +782,6 @@ mod tests {
         unsafe { ffi::SSL_get_rbio(session.ssl().as_ptr()) }
     }
 
-    unsafe extern "C" {
-        #[allow(non_snake_case)]
-        fn BIO_test_flags(bio: *const ffi::BIO, flags: c_int) -> c_int;
-    }
-
     #[test]
     fn one_datagram_round_trips_and_mtu_is_writable() {
         let mut session = attach(MemDgram::new());
@@ -797,7 +798,7 @@ mod tests {
         assert_eq!(&buf[..5], b"world");
 
         let mtu = unsafe { ffi::BIO_ctrl(bio, ffi::BIO_CTRL_DGRAM_SET_MTU, 1300, ptr::null_mut()) };
-        assert_eq!(mtu, 1300);
+        assert_eq!(mtu, 1300 as c_long);
         assert_eq!(session.get_ref().mtu(), 1300);
     }
 
@@ -810,7 +811,7 @@ mod tests {
         let read = unsafe { ffi::BIO_read(bio, buf.as_mut_ptr().cast(), buf.len() as c_int) };
         assert_eq!(read, -1);
         let flags =
-            unsafe { BIO_test_flags(bio, ffi::BIO_FLAGS_READ | ffi::BIO_FLAGS_SHOULD_RETRY) };
+            unsafe { ffi::BIO_test_flags(bio, ffi::BIO_FLAGS_READ | ffi::BIO_FLAGS_SHOULD_RETRY) };
         assert_ne!(flags, 0);
     }
 

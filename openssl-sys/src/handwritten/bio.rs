@@ -5,6 +5,7 @@ use std::ffi::{c_char, c_int, c_long, c_uint, c_void};
 extern "C" {
     pub fn BIO_set_flags(b: *mut BIO, flags: c_int);
     pub fn BIO_clear_flags(b: *mut BIO, flags: c_int);
+    pub fn BIO_test_flags(b: *const BIO, flags: c_int) -> c_int;
 }
 
 pub type bio_info_cb =
