@@ -483,6 +483,8 @@ const_ptr_api! {
         pub fn EVP_PKEY_get1_DSA(k: #[const_ptr_if(libressl420)] EVP_PKEY) -> *mut DSA;
         pub fn EVP_PKEY_get1_DH(k: #[const_ptr_if(libressl420)] EVP_PKEY) -> *mut DH;
         pub fn EVP_PKEY_get1_EC_KEY(k: #[const_ptr_if(libressl420)] EVP_PKEY) -> *mut EC_KEY;
+        pub fn EVP_PKEY_get0_RSA(k: #[const_ptr_if(any(ossl300, libressl420))] EVP_PKEY) -> *mut RSA;
+        pub fn EVP_PKEY_get0_EC_KEY(k: #[const_ptr_if(any(ossl300, libressl420))] EVP_PKEY) -> *mut EC_KEY;
     }
 }
 #[cfg(not(osslconf = "OPENSSL_NO_DEPRECATED_3_0"))]

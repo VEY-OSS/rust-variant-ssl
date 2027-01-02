@@ -45,13 +45,13 @@ use crate::bio::{MemBio, MemBioSlice};
 use crate::cipher::CipherRef;
 use crate::dh::Dh;
 use crate::dsa::Dsa;
-use crate::ec::EcKey;
+use crate::ec::{EcKey, EcKeyRef};
 use crate::error::ErrorStack;
 #[cfg(ossl300)]
 use crate::lib_ctx::LibCtxRef;
 #[cfg(any(ossl110, boringssl, libressl370, awslc))]
 use crate::pkey_ctx::PkeyCtx;
-use crate::rsa::Rsa;
+use crate::rsa::{Rsa, RsaRef};
 use crate::symm::Cipher;
 use crate::util::{invoke_passwd_cb, CallbackState};
 use crate::{cvt, cvt_p};
@@ -184,6 +184,15 @@ impl MlDsaParam {
         }
     }
 
+    /// FIPS 204 expanded private key (`sk`) length in bytes.
+    pub const fn private_key_len(self) -> usize {
+        match self {
+            Self::MlDsa44 => 2560,
+            Self::MlDsa65 => 4032,
+            Self::MlDsa87 => 4896,
+        }
+    }
+
     /// Pure ML-DSA signature length in bytes.
     pub const fn signature_len(self) -> usize {
         match self {
@@ -274,6 +283,18 @@ impl<T> PKeyRef<T> {
         }
     }
 
+    /// Returns a borrowed reference to the internal RSA key.
+    ///
+    /// The returned reference is valid for as long as `self`.
+    #[corresponds(EVP_PKEY_get0_RSA)]
+    #[cfg(any(ossl110, boringssl, libressl, awslc))]
+    pub fn rsa_ref(&self) -> Result<&RsaRef<T>, ErrorStack> {
+        unsafe {
+            let rsa = cvt_p(ffi::EVP_PKEY_get0_RSA(self.as_ptr()) as *mut _)?;
+            Ok(RsaRef::from_ptr(rsa))
+        }
+    }
+
     /// Returns a copy of the internal DSA key.
     #[corresponds(EVP_PKEY_get1_DSA)]
     pub fn dsa(&self) -> Result<Dsa<T>, ErrorStack> {
@@ -298,6 +319,18 @@ impl<T> PKeyRef<T> {
         unsafe {
             let ec_key = cvt_p(ffi::EVP_PKEY_get1_EC_KEY(self.as_ptr()))?;
             Ok(EcKey::from_ptr(ec_key))
+        }
+    }
+
+    /// Returns a borrowed reference to the internal elliptic curve key.
+    ///
+    /// The returned reference is valid for as long as `self`.
+    #[corresponds(EVP_PKEY_get0_EC_KEY)]
+    #[cfg(any(ossl110, boringssl, libressl, awslc))]
+    pub fn ec_key_ref(&self) -> Result<&EcKeyRef<T>, ErrorStack> {
+        unsafe {
+            let ec_key = cvt_p(ffi::EVP_PKEY_get0_EC_KEY(self.as_ptr()) as *mut _)?;
+            Ok(EcKeyRef::from_ptr(ec_key))
         }
     }
 
@@ -444,6 +477,9 @@ where
     ///
     /// This function only works for algorithms that support raw public keys.
     /// Currently this is: [`Id::X25519`], [`Id::ED25519`], [`Id::X448`] or [`Id::ED448`].
+    /// OpenSSL 3.5 and newer, BoringSSL, and AWS-LC also support ML-DSA; the
+    /// length is [`MlDsaParam::public_key_len`]. OpenSSL 3.5 and newer also
+    /// support ML-KEM.
     #[corresponds(EVP_PKEY_get_raw_public_key)]
     #[cfg(any(ossl111, boringssl, libressl370, awslc))]
     pub fn raw_public_key(&self) -> Result<Vec<u8>, ErrorStack> {
@@ -455,13 +491,30 @@ where
                 &mut len,
             ))?;
             let mut buf = vec![0u8; len];
+            let n = self.raw_public_key_into(&mut buf)?;
+            buf.truncate(n);
+            Ok(buf)
+        }
+    }
+
+    /// Writes the raw public key bytes into `buf`, returning the number of bytes written.
+    ///
+    /// `buf` must be at least as large as the raw public key. This function only works
+    /// for algorithms that support raw public keys. Currently this is: [`Id::X25519`],
+    /// [`Id::ED25519`], [`Id::X448`] or [`Id::ED448`]. OpenSSL 3.5 and newer, BoringSSL,
+    /// and AWS-LC also support ML-DSA; the length is [`MlDsaParam::public_key_len`].
+    /// OpenSSL 3.5 and newer also support ML-KEM.
+    #[corresponds(EVP_PKEY_get_raw_public_key)]
+    #[cfg(any(ossl111, boringssl, libressl370, awslc))]
+    pub fn raw_public_key_into(&self, buf: &mut [u8]) -> Result<usize, ErrorStack> {
+        unsafe {
+            let mut len = buf.len();
             cvt(ffi::EVP_PKEY_get_raw_public_key(
                 self.as_ptr(),
                 buf.as_mut_ptr(),
                 &mut len,
             ))?;
-            buf.truncate(len);
-            Ok(buf)
+            Ok(len)
         }
     }
 }
@@ -495,6 +548,11 @@ where
     ///
     /// This function only works for algorithms that support raw private keys.
     /// Currently this is: [`Id::HMAC`], [`Id::X25519`], [`Id::ED25519`], [`Id::X448`] or [`Id::ED448`].
+    /// OpenSSL 3.5 and newer and AWS-LC also support ML-DSA; the result is the
+    /// FIPS 204 expanded private key (`sk`) whose length is
+    /// [`MlDsaParam::private_key_len`]. The 32-byte seed is exported separately:
+    /// [`PKeyRef::seed_into`] on OpenSSL, and the backend seed accessors on
+    /// BoringSSL. OpenSSL 3.5 and newer also support ML-KEM expanded private keys.
     #[corresponds(EVP_PKEY_get_raw_private_key)]
     #[cfg(any(ossl111, boringssl, libressl370, awslc))]
     pub fn raw_private_key(&self) -> Result<Vec<u8>, ErrorStack> {
@@ -506,13 +564,33 @@ where
                 &mut len,
             ))?;
             let mut buf = vec![0u8; len];
+            let n = self.raw_private_key_into(&mut buf)?;
+            buf.truncate(n);
+            Ok(buf)
+        }
+    }
+
+    /// Writes the raw private key bytes into `buf`, returning the number of bytes written.
+    ///
+    /// `buf` must be at least as large as the raw private key. This function only works
+    /// for algorithms that support raw private keys. Currently this is: [`Id::HMAC`],
+    /// [`Id::X25519`], [`Id::ED25519`], [`Id::X448`] or [`Id::ED448`]. OpenSSL 3.5 and
+    /// newer and AWS-LC also support ML-DSA; the result is the FIPS 204 expanded
+    /// private key (`sk`) whose length is [`MlDsaParam::private_key_len`]. The
+    /// 32-byte seed is exported separately: [`PKeyRef::seed_into`] on OpenSSL, and
+    /// the backend seed accessors on BoringSSL. OpenSSL 3.5 and newer also support
+    /// ML-KEM expanded private keys.
+    #[corresponds(EVP_PKEY_get_raw_private_key)]
+    #[cfg(any(ossl111, boringssl, libressl370, awslc))]
+    pub fn raw_private_key_into(&self, buf: &mut [u8]) -> Result<usize, ErrorStack> {
+        unsafe {
+            let mut len = buf.len();
             cvt(ffi::EVP_PKEY_get_raw_private_key(
                 self.as_ptr(),
                 buf.as_mut_ptr(),
                 &mut len,
             ))?;
-            buf.truncate(len);
-            Ok(buf)
+            Ok(len)
         }
     }
 
@@ -526,7 +604,8 @@ where
     /// `OSSL_PARAM` (e.g. RSA, EC, Ed25519), when `buf` is too small for
     /// the algorithm's seed, or when the underlying key was imported from
     /// an encoded form that retains only the expanded private key with no
-    /// seed.
+    /// seed. In that last case the expanded key can still be exported with
+    /// [`PKeyRef::priv_into`] or [`PKeyRef::raw_private_key`].
     #[corresponds(EVP_PKEY_get_params)]
     #[cfg(ossl350)]
     pub fn seed_into(&self, buf: &mut [u8]) -> Result<usize, ErrorStack> {
@@ -534,6 +613,40 @@ where
             let mut params = [
                 ffi::OSSL_PARAM_construct_octet_string(
                     c"seed".as_ptr(),
+                    buf.as_mut_ptr() as *mut libc::c_void,
+                    buf.len(),
+                ),
+                ffi::OSSL_PARAM_construct_end(),
+            ];
+            cvt(ffi::EVP_PKEY_get_params(self.as_ptr(), params.as_mut_ptr()))?;
+            // OpenSSL silently ignores OSSL_PARAMs the keymgmt doesn't
+            // recognise and returns success. Detect that case via
+            // OSSL_PARAM_modified before trusting return_size.
+            if ffi::OSSL_PARAM_modified(&params[0]) == 0 {
+                return Err(ErrorStack::get());
+            }
+            Ok(params[0].return_size)
+        }
+    }
+
+    /// Writes the `"priv"` `OSSL_PARAM` into `buf`, returning the number of
+    /// bytes written.
+    ///
+    /// For ML-DSA this is the FIPS 204 expanded private key (`sk`), whose
+    /// length is [`MlDsaParam::private_key_len`]. For ML-KEM this is the
+    /// FIPS 203 expanded decapsulation key. Ed25519, Ed448, X25519, and X448
+    /// also expose `"priv"`, matching [`PKeyRef::raw_private_key`]. The
+    /// 32-byte ML-DSA seed is exported with [`PKeyRef::seed_into`].
+    ///
+    /// Errors when called on a key whose algorithm has no `"priv"`
+    /// `OSSL_PARAM` (e.g. RSA, EC), or when `buf` is too small.
+    #[corresponds(EVP_PKEY_get_params)]
+    #[cfg(ossl350)]
+    pub fn priv_into(&self, buf: &mut [u8]) -> Result<usize, ErrorStack> {
+        unsafe {
+            let mut params = [
+                ffi::OSSL_PARAM_construct_octet_string(
+                    c"priv".as_ptr(),
                     buf.as_mut_ptr() as *mut libc::c_void,
                     buf.len(),
                 ),
@@ -1016,7 +1129,10 @@ impl PKey<Private> {
 
     /// Creates a private key from its raw byte representation
     ///
-    /// Algorithm types that support raw private keys are HMAC, X25519, ED25519, X448 or ED448
+    /// Algorithm types that support raw private keys are HMAC, X25519, ED25519, X448 or ED448.
+    /// ML-DSA and ML-KEM have no associated [`Id`]; import those with
+    /// [`PKey::private_key_from_raw_bytes_ex`]. For ML-DSA the raw private key is
+    /// the FIPS 204 expanded `sk` encoding.
     #[corresponds(EVP_PKEY_new_raw_private_key)]
     #[cfg(any(ossl111, boringssl, libressl370, awslc))]
     pub fn private_key_from_raw_bytes(
@@ -1041,6 +1157,9 @@ impl PKey<Private> {
     ///
     /// This is required for algorithms that are only available via OpenSSL
     /// 3.0+ providers and have no associated `Id`, such as ML-DSA.
+    /// For ML-DSA, `bytes` is the FIPS 204 expanded private key (`sk`) whose
+    /// length is [`MlDsaParam::private_key_len`]. The 32-byte seed is imported
+    /// with [`PKey::private_key_from_seed`].
     #[corresponds(EVP_PKEY_new_raw_private_key_ex)]
     #[cfg(ossl300)]
     pub fn private_key_from_raw_bytes_ex(
@@ -1136,7 +1255,9 @@ impl PKey<Public> {
 
     /// Creates a public key from its raw byte representation
     ///
-    /// Algorithm types that support raw public keys are X25519, ED25519, X448 or ED448
+    /// Algorithm types that support raw public keys are X25519, ED25519, X448 or ED448.
+    /// ML-DSA and ML-KEM have no associated [`Id`]; import those with
+    /// [`PKey::public_key_from_raw_bytes_ex`].
     #[corresponds(EVP_PKEY_new_raw_public_key)]
     #[cfg(any(ossl111, boringssl, libressl370, awslc))]
     pub fn public_key_from_raw_bytes(
@@ -1445,6 +1566,17 @@ mod tests {
     }
 
     #[test]
+    #[cfg(any(ossl110, boringssl, libressl, awslc))]
+    fn test_rsa_ref_accessor() {
+        let rsa = Rsa::generate(2048).unwrap();
+        let n = rsa.n().to_owned().unwrap();
+        let pkey = PKey::from_rsa(rsa).unwrap();
+        assert_eq!(pkey.rsa_ref().unwrap().n(), &*n);
+        assert_eq!(pkey.id(), Id::RSA);
+        assert!(pkey.ec_key_ref().is_err());
+    }
+
+    #[test]
     fn test_dsa_accessor() {
         let dsa = Dsa::generate(2048).unwrap();
         let pkey = PKey::from_dsa(dsa).unwrap();
@@ -1471,6 +1603,19 @@ mod tests {
         pkey.ec_key().unwrap();
         assert_eq!(pkey.id(), Id::EC);
         assert!(pkey.rsa().is_err());
+    }
+
+    #[test]
+    #[cfg(any(ossl110, boringssl, libressl, awslc))]
+    fn test_ec_key_ref_accessor() {
+        let ec_key = EcKey::from_curve_name(Nid::X9_62_PRIME256V1).unwrap();
+        let pkey = PKey::from_ec_key(ec_key).unwrap();
+        assert_eq!(
+            pkey.ec_key_ref().unwrap().group().curve_name(),
+            Some(Nid::X9_62_PRIME256V1)
+        );
+        assert_eq!(pkey.id(), Id::EC);
+        assert!(pkey.rsa_ref().is_err());
     }
 
     #[test]
@@ -1611,6 +1756,34 @@ mod tests {
         assert!(pkey.raw_public_key().is_err());
     }
 
+    #[cfg(any(ossl111, boringssl, libressl370, awslc))]
+    #[test]
+    fn test_raw_key_into() {
+        let key = PKey::generate_ed25519().unwrap();
+        let raw_pub = key.raw_public_key().unwrap();
+        let raw_priv = key.raw_private_key().unwrap();
+
+        let mut pub_buf = vec![0u8; raw_pub.len()];
+        let n = key.raw_public_key_into(&mut pub_buf).unwrap();
+        assert_eq!(n, raw_pub.len());
+        assert_eq!(pub_buf, raw_pub);
+
+        let mut priv_buf = vec![0u8; raw_priv.len()];
+        let n = key.raw_private_key_into(&mut priv_buf).unwrap();
+        assert_eq!(n, raw_priv.len());
+        assert_eq!(priv_buf, raw_priv);
+
+        let mut large_pub = vec![0xaau8; raw_pub.len() + 8];
+        let n = key.raw_public_key_into(&mut large_pub).unwrap();
+        assert_eq!(n, raw_pub.len());
+        assert_eq!(&large_pub[..n], raw_pub.as_slice());
+        assert!(large_pub[n..].iter().all(|&b| b == 0xaa));
+
+        let mut small = vec![0u8; 1];
+        assert!(key.raw_public_key_into(&mut small).is_err());
+        assert!(key.raw_private_key_into(&mut small).is_err());
+    }
+
     #[cfg(ossl300)]
     #[test]
     fn test_is_a() {
@@ -1714,6 +1887,21 @@ mod tests {
         assert!(verifier.verify_oneshot(&signature, msg).unwrap());
     }
 
+    #[cfg(any(ossl350, boringssl, awslc))]
+    #[test]
+    fn test_ml_dsa_key_lens() {
+        assert_eq!(MlDsaParam::SEED_LEN, 32);
+        assert_eq!(MlDsaParam::MlDsa44.public_key_len(), 1312);
+        assert_eq!(MlDsaParam::MlDsa65.public_key_len(), 1952);
+        assert_eq!(MlDsaParam::MlDsa87.public_key_len(), 2592);
+        assert_eq!(MlDsaParam::MlDsa44.private_key_len(), 2560);
+        assert_eq!(MlDsaParam::MlDsa65.private_key_len(), 4032);
+        assert_eq!(MlDsaParam::MlDsa87.private_key_len(), 4896);
+        assert_eq!(MlDsaParam::MlDsa44.signature_len(), 2420);
+        assert_eq!(MlDsaParam::MlDsa65.signature_len(), 3309);
+        assert_eq!(MlDsaParam::MlDsa87.signature_len(), 4627);
+    }
+
     #[cfg(ossl350)]
     #[test]
     fn test_private_key_from_seed_mlkem() {
@@ -1769,6 +1957,88 @@ mod tests {
         assert_eq!(n, 32);
         assert_eq!(&large[..32], &xi[..]);
         assert!(large[32..].iter().all(|&b| b == 0xaa));
+    }
+
+    #[cfg(ossl350)]
+    #[test]
+    fn test_priv_into_mldsa_roundtrip() {
+        let xi = hex::decode("f696484048ec21f96cf50a56d0759c448f3779752f0383d37449690694cf7a68")
+            .unwrap();
+        let key = PKey::private_key_from_seed(None, KeyType::ML_DSA_65, None, &xi).unwrap();
+        let param = MlDsaParam::MlDsa65;
+
+        let raw_pub = key.raw_public_key().unwrap();
+        assert_eq!(raw_pub.len(), param.public_key_len());
+
+        let raw_priv = key.raw_private_key().unwrap();
+        assert_eq!(raw_priv.len(), param.private_key_len());
+
+        let mut exact = vec![0u8; param.private_key_len()];
+        let n = key.priv_into(&mut exact).unwrap();
+        assert_eq!(n, param.private_key_len());
+        assert_eq!(exact, raw_priv);
+
+        let mut small = vec![0u8; param.private_key_len() - 1];
+        assert!(key.priv_into(&mut small).is_err());
+
+        let mut large = vec![0xaau8; param.private_key_len() + 8];
+        let n = key.priv_into(&mut large).unwrap();
+        assert_eq!(n, param.private_key_len());
+        assert_eq!(&large[..n], raw_priv.as_slice());
+        assert!(large[n..].iter().all(|&b| b == 0xaa));
+
+        let imported =
+            PKey::private_key_from_raw_bytes_ex(None, KeyType::ML_DSA_65, None, &raw_priv).unwrap();
+        assert_eq!(imported.raw_public_key().unwrap(), raw_pub);
+        let mut imported_priv = vec![0u8; param.private_key_len()];
+        let n = imported.priv_into(&mut imported_priv).unwrap();
+        assert_eq!(n, param.private_key_len());
+        assert_eq!(imported_priv, raw_priv);
+
+        let mut seed = [0u8; 32];
+        if imported.seed_into(&mut seed).is_ok() {
+            assert_eq!(&seed[..], &xi[..]);
+        }
+    }
+
+    #[cfg(ossl350)]
+    #[test]
+    fn test_priv_into_mlkem_roundtrip() {
+        let d = hex::decode("6dbbc4375136df3b07f7c70e639e223e177e7fd53b161b3f4d57791794f12624")
+            .unwrap();
+        let z = hex::decode("f696484048ec21f96cf50a56d0759c448f3779752f0383d37449690694cf7a68")
+            .unwrap();
+        let mut seed = d;
+        seed.extend_from_slice(&z);
+        let key = PKey::private_key_from_seed(None, KeyType::ML_KEM_768, None, &seed).unwrap();
+
+        let raw_priv = key.raw_private_key().unwrap();
+        assert_eq!(raw_priv.len(), 2400);
+
+        let mut buf = vec![0u8; raw_priv.len()];
+        let n = key.priv_into(&mut buf).unwrap();
+        assert_eq!(n, raw_priv.len());
+        assert_eq!(buf, raw_priv);
+    }
+
+    #[cfg(ossl350)]
+    #[test]
+    fn test_priv_into_ed25519_matches_raw_private_key() {
+        let key = PKey::generate_ed25519().unwrap();
+        let raw = key.raw_private_key().unwrap();
+        let mut buf = [0u8; 32];
+        let n = key.priv_into(&mut buf).unwrap();
+        assert_eq!(n, raw.len());
+        assert_eq!(&buf[..n], raw.as_slice());
+    }
+
+    /// `priv_into()` must error on key types that have no `"priv"` OSSL_PARAM.
+    #[cfg(ossl350)]
+    #[test]
+    fn test_priv_into_rejects_rsa() {
+        let mut buf = [0u8; 64];
+        let rsa = PKey::from_rsa(Rsa::generate(2048).unwrap()).unwrap();
+        assert!(rsa.priv_into(&mut buf).is_err());
     }
 
     #[cfg(ossl350)]

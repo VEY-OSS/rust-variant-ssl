@@ -10,6 +10,8 @@ extern "C" {
     #[cfg(not(osslconf = "OPENSSL_NO_DEPRECATED_3_0"))]
     pub fn BN_pseudo_rand(r: *mut BIGNUM, bits: c_int, top: c_int, bottom: c_int) -> c_int;
     pub fn BN_rand_range(r: *mut BIGNUM, range: *const BIGNUM) -> c_int;
+    #[cfg(ossl111)]
+    pub fn BN_priv_rand_range(r: *mut BIGNUM, range: *const BIGNUM) -> c_int;
     #[cfg(not(osslconf = "OPENSSL_NO_DEPRECATED_3_0"))]
     pub fn BN_pseudo_rand_range(r: *mut BIGNUM, range: *const BIGNUM) -> c_int;
     pub fn BN_new() -> *mut BIGNUM;
@@ -30,6 +32,7 @@ extern "C" {
     pub fn BN_sqr(r: *mut BIGNUM, a: *const BIGNUM, ctx: *mut BN_CTX) -> c_int;
     pub fn BN_set_negative(bn: *mut BIGNUM, n: c_int);
     pub fn BN_is_negative(b: *const BIGNUM) -> c_int;
+    pub fn BN_is_zero(b: *const BIGNUM) -> c_int;
     pub fn BN_is_odd(b: *const BIGNUM) -> c_int;
 
     pub fn BN_div(

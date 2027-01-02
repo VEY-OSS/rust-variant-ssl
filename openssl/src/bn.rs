@@ -202,6 +202,14 @@ impl BigNumRef {
         unsafe { cvt(ffi::BN_rand_range(rnd.as_ptr(), self.as_ptr())).map(|_| ()) }
     }
 
+    /// Places a cryptographically-secure pseudo-random nonnegative
+    /// number less than `self` in `rnd`, using the private random generator.
+    #[corresponds(BN_priv_rand_range)]
+    #[cfg(ossl111)]
+    pub fn priv_rand_range(&self, rnd: &mut BigNumRef) -> Result<(), ErrorStack> {
+        unsafe { cvt(ffi::BN_priv_rand_range(rnd.as_ptr(), self.as_ptr())).map(|_| ()) }
+    }
+
     /// The cryptographically weak counterpart to `rand_in_range`.
     #[cfg(not(osslconf = "OPENSSL_NO_DEPRECATED_3_0"))]
     #[corresponds(BN_pseudo_rand_range)]
@@ -319,6 +327,12 @@ impl BigNumRef {
     #[corresponds(BN_is_negative)]
     pub fn is_negative(&self) -> bool {
         unsafe { BN_is_negative(self.as_ptr()) == 1 }
+    }
+
+    /// Returns `true` if `self` is zero.
+    #[corresponds(BN_is_zero)]
+    pub fn is_zero(&self) -> bool {
+        unsafe { ffi::BN_is_zero(self.as_ptr()) == 1 }
     }
 
     /// Returns `true` is `self` is even.
@@ -1424,6 +1438,17 @@ mod tests {
     }
 
     #[test]
+    fn test_is_zero() {
+        let zero = BigNum::new().unwrap();
+        let one = BigNum::from_u32(1).unwrap();
+        let negative = -BigNum::from_u32(1).unwrap();
+
+        assert!(zero.is_zero());
+        assert!(!one.is_zero());
+        assert!(!negative.is_zero());
+    }
+
+    #[test]
     fn test_shift() {
         let a = BigNum::from_u32(909_829_283).unwrap();
 
@@ -1436,6 +1461,15 @@ mod tests {
         let range = BigNum::from_u32(909_829_283).unwrap();
         let mut result = BigNum::from_dec_str(&range.to_dec_str().unwrap()).unwrap();
         range.rand_range(&mut result).unwrap();
+        assert!(result >= BigNum::from_u32(0).unwrap() && result < range);
+    }
+
+    #[cfg(ossl111)]
+    #[test]
+    fn test_priv_rand_range() {
+        let range = BigNum::from_u32(909_829_283).unwrap();
+        let mut result = BigNum::from_dec_str(&range.to_dec_str().unwrap()).unwrap();
+        range.priv_rand_range(&mut result).unwrap();
         assert!(result >= BigNum::from_u32(0).unwrap() && result < range);
     }
 
